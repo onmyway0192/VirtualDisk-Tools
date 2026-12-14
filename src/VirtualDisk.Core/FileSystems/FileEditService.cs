@@ -482,7 +482,9 @@ public static class FileEditService
         var comparison = fileSystem.Name is "FAT16" or "FAT32" or "exFAT" or "NTFS"
             ? StringComparison.OrdinalIgnoreCase
             : StringComparison.Ordinal;
-        var parts = path.Replace('\\', '/').Split('/', StringSplitOptions.RemoveEmptyEntries);
+        // An absolute Btrfs path uses Unix separators and may contain literal backslashes.
+        var parts = (fileSystem is BtrfsFileSystem && path.StartsWith('/')
+            ? path : path.Replace('\\', '/')).Split('/', StringSplitOptions.RemoveEmptyEntries);
         if (parts.Length > MaximumPathDepth)
         {
             throw new NotSupportedException(

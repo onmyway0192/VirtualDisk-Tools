@@ -2715,7 +2715,8 @@ public partial class Form1 : Form
     {
         _currentFileSystem = fileSystem;
         _currentDirectory = directory;
-        _currentDirectoryPath = VirtualPath.Normalize(directoryPath);
+        // Tree paths are already slash-delimited. Btrfs names may include backslashes.
+        _currentDirectoryPath = fileSystem is BtrfsFileSystem ? directoryPath : VirtualPath.Normalize(directoryPath);
         _fileList.Items.Clear();
         _previewText.Clear();
 
@@ -2725,7 +2726,10 @@ public partial class Form1 : Form
             item.SubItems.Add(node.IsDirectory ? "" : FormatBytes(node.Size));
             item.SubItems.Add(node.ModifiedUtc?.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) ?? "");
             item.SubItems.Add(FormatNodeType(node));
-            item.SubItems.Add(VirtualPath.Combine(_currentDirectoryPath, node.DisplayName));
+            var itemPath = fileSystem is BtrfsFileSystem
+                ? $"{_currentDirectoryPath.TrimEnd('/')}/{node.DisplayName}"
+                : VirtualPath.Combine(_currentDirectoryPath, node.DisplayName);
+            item.SubItems.Add(itemPath);
             _fileList.Items.Add(item);
         }
     }

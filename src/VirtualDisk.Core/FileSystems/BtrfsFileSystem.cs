@@ -48,6 +48,7 @@ public sealed class BtrfsFileSystem : IReadOnlyFileSystem
     private const ulong ChunkTypeMetadata = 1UL << 2;
     private const ulong ChunkProfileRaid0 = 1UL << 3;
     private const ulong ChunkProfileRaid1 = 1UL << 4;
+    private const ulong ChunkProfileDup = 1UL << 5;
     private const ulong ChunkProfileRaid10 = 1UL << 6;
     private const ulong ChunkProfileRaid1C3 = 1UL << 9;
     private const ulong ChunkProfileRaid1C4 = 1UL << 10;
@@ -703,7 +704,7 @@ public sealed class BtrfsFileSystem : IReadOnlyFileSystem
         {
             0 => 1,
             ChunkProfileRaid0 => stripeCount,
-            ChunkProfileRaid1 => 2,
+            ChunkProfileRaid1 or ChunkProfileDup => 2,
             ChunkProfileRaid10 => stripeCount,
             ChunkProfileRaid1C3 => 3,
             ChunkProfileRaid1C4 => 4,
@@ -778,7 +779,20 @@ public sealed class BtrfsFileSystem : IReadOnlyFileSystem
                 Convert.ToHexString(stripeUuid));
         }
 
-        if ((IsMirroredProfile(profile) || profile == ChunkProfileRaid0)
+        if (profile == ChunkProfileDup)
+        {
+            var first = stripes[0];
+            var second = stripes[1];
+            var distance = Math.Max(first.PhysicalStart, second.PhysicalStart)
+                - Math.Min(first.PhysicalStart, second.PhysicalStart);
+            if (first.DeviceId != second.DeviceId || first.DeviceUuid != second.DeviceUuid
+                || distance < length)
+            {
+                throw new InvalidDataException(
+                    "Btrfs DUP chunkの2つのコピーは同じdevice上の別々の物理範囲に配置する必要があります。");
+            }
+        }
+        else if ((IsMirroredProfile(profile) || profile == ChunkProfileRaid0)
             && stripes.Select(stripe => stripe.DeviceId).Distinct().Count() != stripes.Length)
         {
             throw new InvalidDataException(
@@ -1292,7 +1306,7 @@ public sealed class BtrfsFileSystem : IReadOnlyFileSystem
             throw new InvalidDataException($"{label}名がUTF-8ではありません。", ex);
         }
 
-        if (name is "." or ".." || name.IndexOfAny(['/', '\\', '\0']) >= 0)
+        if (name is "." or ".." || name.IndexOfAny(['/', '\0']) >= 0)
         {
             throw new InvalidDataException($"{label}名が不正です: {name}");
         }
@@ -1333,7 +1347,7 @@ public sealed class BtrfsFileSystem : IReadOnlyFileSystem
             }
             else if (compression == 3)
             {
-                inlineData = DecodeZstd(inlineData, ramBytes, "Btrfs inline zstd extent", allowSectorPadding: false);
+                inlineData = DecodeZstd(inlineData, ramBytes, "Btrfs inline zstd extent");
             }
 
             return new BtrfsFileExtent(
@@ -1496,7 +1510,7 @@ public sealed class BtrfsFileSystem : IReadOnlyFileSystem
         {
             1 => DecodeZlib(compressed, extent.RamBytes, "Btrfs zlib extent"),
             2 => DecodeLzo(compressed, extent.RamBytes, "Btrfs LZO extent", allowSectorPadding: true),
-            3 => DecodeZstd(compressed, extent.RamBytes, "Btrfs zstd extent", allowSectorPadding: true),
+            3 => DecodeZstd(compressed, extent.RamBytes, "Btrfs zstd extent", _sectorSize),
             _ => throw new NotSupportedException($"未対応のBtrfs圧縮方式です: {extent.Compression}")
         };
         return _decodedExtentCache.AddOrGetExisting(key, decoded);
@@ -1671,16 +1685,26 @@ public sealed class BtrfsFileSystem : IReadOnlyFileSystem
         byte[] compressed,
         ulong decodedLength,
         string label,
-        bool allowSectorPadding)
+        int sectorSize = 0)
     {
         if (decodedLength == 0 || decodedLength > MaximumDecodedExtentSize)
         {
             throw new InvalidDataException($"{label}の展開後サイズが不正です: {decodedLength:N0}");
         }
 
-        var frameLength = GetZstdFrameLength(compressed, decodedLength, label);
+        var frameLength = GetZstdFrameLength(compressed, label, out var frameContentSize);
+        // Regular extents can record the sector-aligned size of a partial final sector.
+        if (frameContentSize != decodedLength
+            && (sectorSize == 0 || frameContentSize == 0 || frameContentSize > decodedLength
+                || decodedLength % (ulong)sectorSize != 0 || decodedLength - frameContentSize >= (ulong)sectorSize))
+        {
+            throw new InvalidDataException(
+                $"{label}の展開後サイズがextent情報と一致しません: "
+                + $"frame={frameContentSize:N0}, extent={decodedLength:N0}");
+        }
+
         var trailing = compressed.AsSpan(frameLength);
-        if (!allowSectorPadding && trailing.Length != 0)
+        if (sectorSize == 0 && trailing.Length != 0)
         {
             throw new InvalidDataException($"{label}のinline入力末尾に余分なデータがあります。");
         }
@@ -1708,11 +1732,11 @@ public sealed class BtrfsFileSystem : IReadOnlyFileSystem
             throw new InvalidDataException($"{label}を展開できませんでした: {ex.Message}", ex);
         }
 
-        if (status != OperationStatus.Done || written != (int)decodedLength)
+        if (status != OperationStatus.Done || written != (int)frameContentSize)
         {
             throw new InvalidDataException(
                 $"{label}の展開結果が不正です: status={status}, "
-                + $"expected={decodedLength:N0}, actual={written:N0}");
+                + $"expected={frameContentSize:N0}, actual={written:N0}");
         }
 
         if (consumed != frameLength)
@@ -1721,10 +1745,10 @@ public sealed class BtrfsFileSystem : IReadOnlyFileSystem
                 $"{label}の入力消費量が不正です: consumed={consumed:N0}, frame={frameLength:N0}");
         }
 
-        return decodeBuffer.AsSpan(0, written).ToArray();
+        return decodeBuffer.AsSpan(0, (int)decodedLength).ToArray();
     }
 
-    private static int GetZstdFrameLength(ReadOnlySpan<byte> input, ulong decodedLength, string label)
+    private static int GetZstdFrameLength(ReadOnlySpan<byte> input, string label, out ulong frameContentSize)
     {
         const uint zstdMagic = 0xFD2FB528;
 
@@ -1794,18 +1818,11 @@ public sealed class BtrfsFileSystem : IReadOnlyFileSystem
         }
 
         EnsureZstdAvailable(input.Length, offset, contentSizeFieldSize, label, "frame content size");
-        var frameContentSize = ReadUnsignedLittleEndian(input.Slice(offset, contentSizeFieldSize));
+        frameContentSize = ReadUnsignedLittleEndian(input.Slice(offset, contentSizeFieldSize));
         offset += contentSizeFieldSize;
         if (contentSizeFieldSize == 2)
         {
             frameContentSize = checked(frameContentSize + 256);
-        }
-
-        if (frameContentSize != decodedLength)
-        {
-            throw new InvalidDataException(
-                $"{label}の展開後サイズがextent情報と一致しません: "
-                + $"frame={frameContentSize:N0}, extent={decodedLength:N0}");
         }
 
         if (singleSegment)
@@ -2356,7 +2373,8 @@ public sealed class BtrfsFileSystem : IReadOnlyFileSystem
 
     private static bool IsMirroredProfile(ulong profile)
     {
-        return profile is ChunkProfileRaid1 or ChunkProfileRaid10 or ChunkProfileRaid1C3 or ChunkProfileRaid1C4;
+        return profile is ChunkProfileDup or ChunkProfileRaid1 or ChunkProfileRaid10
+            or ChunkProfileRaid1C3 or ChunkProfileRaid1C4;
     }
 
     private static string GetProfileName(ulong profile)
@@ -2365,6 +2383,7 @@ public sealed class BtrfsFileSystem : IReadOnlyFileSystem
         {
             ChunkProfileRaid0 => "RAID0",
             ChunkProfileRaid1 => "RAID1",
+            ChunkProfileDup => "DUP",
             ChunkProfileRaid10 => "RAID10",
             ChunkProfileRaid1C3 => "RAID1C3",
             ChunkProfileRaid1C4 => "RAID1C4",
