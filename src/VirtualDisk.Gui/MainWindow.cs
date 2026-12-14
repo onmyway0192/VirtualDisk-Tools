@@ -1146,7 +1146,8 @@ public sealed class MainWindow : Window
             CanResize = false,
             Content = new StackPanel
             {
-                Margin = new Thickness(20), Spacing = 16,
+                Margin = new Thickness(20),
+                Spacing = 16,
                 Children =
                 {
                     new ScrollViewer
@@ -1172,7 +1173,8 @@ public sealed class MainWindow : Window
         if (!await dialog.ShowDialog<bool>(this)) return false;
         var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
         {
-            Title = "信頼できる関連ファイルを選択", AllowMultiple = false,
+            Title = "信頼できる関連ファイルを選択",
+            AllowMultiple = false,
         });
         var selected = files.SingleOrDefault()?.TryGetLocalPath();
         if (selected is null) return false;

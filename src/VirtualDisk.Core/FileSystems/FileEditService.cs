@@ -483,8 +483,7 @@ public static class FileEditService
             ? StringComparison.OrdinalIgnoreCase
             : StringComparison.Ordinal;
         // An absolute Btrfs path uses Unix separators and may contain literal backslashes.
-        var parts = (fileSystem is BtrfsFileSystem && path.StartsWith('/')
-            ? path : path.Replace('\\', '/')).Split('/', StringSplitOptions.RemoveEmptyEntries);
+        var parts = VirtualPath.Split(path, preserveBackslashes: fileSystem is BtrfsFileSystem && path.StartsWith('/'));
         if (parts.Length > MaximumPathDepth)
         {
             throw new NotSupportedException(

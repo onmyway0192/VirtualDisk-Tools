@@ -1461,8 +1461,10 @@ public partial class Form1 : Form
 
                         using var relatedFile = new OpenFileDialog
                         {
-                            Title = "信頼できる関連ファイルを選択", CheckFileExists = true,
-                            Multiselect = false, Filter = "すべてのファイル (*.*)|*.*",
+                            Title = "信頼できる関連ファイルを選択",
+                            CheckFileExists = true,
+                            Multiselect = false,
+                            Filter = "すべてのファイル (*.*)|*.*",
                         };
                         if (relatedFile.ShowDialog(this) != DialogResult.OK)
                         {
@@ -2715,8 +2717,8 @@ public partial class Form1 : Form
     {
         _currentFileSystem = fileSystem;
         _currentDirectory = directory;
-        // Tree paths are already slash-delimited. Btrfs names may include backslashes.
-        _currentDirectoryPath = fileSystem is BtrfsFileSystem ? directoryPath : VirtualPath.Normalize(directoryPath);
+        var preserveBackslashes = fileSystem is BtrfsFileSystem;
+        _currentDirectoryPath = VirtualPath.Normalize(directoryPath, preserveBackslashes);
         _fileList.Items.Clear();
         _previewText.Clear();
 
@@ -2726,10 +2728,7 @@ public partial class Form1 : Form
             item.SubItems.Add(node.IsDirectory ? "" : FormatBytes(node.Size));
             item.SubItems.Add(node.ModifiedUtc?.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) ?? "");
             item.SubItems.Add(FormatNodeType(node));
-            var itemPath = fileSystem is BtrfsFileSystem
-                ? $"{_currentDirectoryPath.TrimEnd('/')}/{node.DisplayName}"
-                : VirtualPath.Combine(_currentDirectoryPath, node.DisplayName);
-            item.SubItems.Add(itemPath);
+            item.SubItems.Add(VirtualPath.Combine(_currentDirectoryPath, node.DisplayName, preserveBackslashes));
             _fileList.Items.Add(item);
         }
     }
@@ -3549,7 +3548,8 @@ public partial class Form1 : Form
         try
         {
             var fileSystem = _currentFileSystem;
-            var directoryPath = VirtualPath.GetParent(selectedPath);
+            var preserveBackslashes = fileSystem is BtrfsFileSystem;
+            var directoryPath = VirtualPath.GetParent(selectedPath, preserveBackslashes);
             var rootTreeNode = _tree.Nodes
                 .Cast<TreeNode>()
                 .FirstOrDefault(node => node.Tag is DirectoryNodeTag tag
@@ -3562,7 +3562,7 @@ public partial class Form1 : Form
 
             var targetTreeNode = rootTreeNode;
             var targetDirectory = fileSystem.Root;
-            foreach (var segment in VirtualPath.Split(directoryPath))
+            foreach (var segment in VirtualPath.Split(directoryPath, preserveBackslashes))
             {
                 AddDirectoryChildren(targetTreeNode, fileSystem, targetDirectory);
                 var childTreeNode = targetTreeNode.Nodes
