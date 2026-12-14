@@ -6213,6 +6213,14 @@ static void TestVirtualPaths()
     Assert(VirtualPath.GetParent("/disk.qcow2") == "/", "virtual path root parent");
     Assert(VirtualPath.GetParent("/backup/images/disk.qcow2") == "/backup/images", "virtual path nested parent");
     Assert(VirtualPath.Split("/backup/images").SequenceEqual(["backup", "images"]), "virtual path split");
+
+    const string btrfsDirectory = @"/a\b";
+    var btrfsFile = VirtualPath.Combine(btrfsDirectory, "file.txt", preserveBackslashes: true);
+    Assert(btrfsFile == @"/a\b/file.txt", "Btrfs path preserves literal backslash");
+    var btrfsParent = VirtualPath.GetParent(btrfsFile, preserveBackslashes: true);
+    Assert(btrfsParent == btrfsDirectory, "Btrfs containing directory preserves literal backslash");
+    Assert(VirtualPath.Split(btrfsParent, preserveBackslashes: true).SequenceEqual([@"a\b"]),
+        "Btrfs containing directory is a single path segment");
 }
 
 static void TestCopyOnWriteBlockDevice()
